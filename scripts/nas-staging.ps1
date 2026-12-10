@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)]
     [ValidatePattern('^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$')]
     [string] $Target,
-    [ValidateSet('Check', 'AuthorizeKey', 'Deploy', 'Tunnel')]
+    [ValidateSet('Check', 'AuthorizeKey', 'Deploy', 'EnableTunnel', 'Tunnel')]
     [string] $Action = 'Check',
     [ValidateRange(1, 65535)]
     [int] $Port = 22,
@@ -67,6 +67,14 @@ if (Test-Path -LiteralPath $identity) {
     $connectionOptions += @('-i', $identity, '-o', 'IdentitiesOnly=yes')
 }
 $sshOptions = @('-p', "$Port") + $connectionOptions
+
+if ($Action -eq 'EnableTunnel') {
+    $setupPath = Join-Path $PSScriptRoot 'nas-enable-ssh-tunnel.sh'
+    $setup = [IO.File]::ReadAllText($setupPath).Replace("`r`n", "`n")
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($setup))
+    & ssh @sshOptions -o BatchMode=yes -t $Target "sudo sh -c 'printf %s $encoded | base64 -d | sh'"
+    exit $LASTEXITCODE
+}
 
 if ($Action -eq 'Check') {
     $sudo = 'sudo -n'

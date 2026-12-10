@@ -1,1 +1,2 @@
 deploy/nas/** text eol=lf
+scripts/nas-enable-ssh-tunnel.sh text eol=lf
