@@ -4,6 +4,16 @@ umask 077
 
 source_dir=$1
 revision=$2
+shift 2
+local_images=false
+cloudflare=false
+for option do
+  case "$option" in
+    --local-images) local_images=true ;;
+    --cloudflare) cloudflare=true ;;
+    *) echo "Unknown bootstrap option: $option" >&2; exit 2 ;;
+  esac
+done
 root=/volume1/Apps/platform/staging
 repository=ghcr.io/synkswitch09/nfc-platform
 
@@ -18,6 +28,48 @@ cd "$root"
 mkdir .deploy-lock || { echo 'Another deployment holds .deploy-lock.' >&2; exit 1; }
 trap 'rmdir .deploy-lock' EXIT
 trap 'exit 1' HUP INT TERM
+
+if [ -f cloudflare/token ]; then cloudflare=true; fi
+export NAS_TAPKIN_HOST=tapkin.staging.test
+export NAS_KOSYKIN_HOST=kosykin.staging.test
+export NAS_ASSISTANT_HOST=assistant.staging.test
+if [ "$cloudflare" = true ]; then
+  export NAS_TAPKIN_HOST=nas-staging.tapkin.com.au
+  export NAS_KOSYKIN_HOST=nas-staging.kosykin.com.au
+  export NAS_ASSISTANT_HOST=asistentes-staging.tapkin.com.au
+  if [ "$local_images" = false ]; then
+    [ ! -L cloudflare ] && [ ! -L cloudflare/token ] || exit 1
+    install -d -m 0700 cloudflare
+    if [ ! -f cloudflare/token ]; then
+      [ -t 0 ] || { echo 'Run Deploy -Interactive -Cloudflare to enter the tunnel token locally.' >&2; exit 1; }
+      printf 'Cloudflare private tunnel token: ' >&2
+      token=$(
+        trap 'stty echo' EXIT
+        stty -echo
+        IFS= read -r secret
+        printf '%s' "$secret"
+      )
+      printf '\n' >&2
+      case "$token" in
+        ''|*[!A-Za-z0-9_+=./-]*) echo 'Enter only the Cloudflare tunnel token.' >&2; exit 1 ;;
+      esac
+      token_file=$(mktemp cloudflare/.token.XXXXXXXX)
+      printf '%s\n' "$token" > "$token_file"
+      unset token
+      chown 65532:65532 "$token_file"
+      chmod 0400 "$token_file"
+      mv "$token_file" cloudflare/token
+    fi
+  fi
+fi
+
+staging_hostname() {
+  case "$1" in
+    tapkin) printf '%s' "$NAS_TAPKIN_HOST" ;;
+    kosykin) printf '%s' "$NAS_KOSYKIN_HOST" ;;
+    assistant) printf '%s' "$NAS_ASSISTANT_HOST" ;;
+  esac
+}
 
 for path in postgres postgres/data postgres/tls tapkin kosykin assistant backups gateway gateway/data gateway/config; do
   [ ! -L "$path" ] || exit 1
@@ -74,10 +126,14 @@ export NAS_RUNNER_IMAGE="$repository:nas-$revision"
 export NAS_MIGRATOR_IMAGE="$repository:nas-$revision-migrator"
 compose() { docker compose --env-file secrets.env -f compose.yml "$@"; }
 
-if [ "${3:-}" = "--local-images" ]; then
+if [ "$local_images" = true ]; then
   compose pull db gateway
 else
   compose --profile migration pull
+fi
+if [ "$cloudflare" = true ]; then
+  compose --profile cloudflare config --quiet
+  if [ "$local_images" = false ]; then compose pull cloudflared; fi
 fi
 for image in "$NAS_RUNNER_IMAGE" "$NAS_MIGRATOR_IMAGE"; do
   image_revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
@@ -96,7 +152,7 @@ compose exec -T db sh -ec '
 '
 for product in tapkin kosykin assistant; do
   compose run --rm -T "migrate-$product"
-  compose exec -T -u postgres db psql -X -d "nas_$product" -v "product=$product" < sample-stores.sql
+  compose exec -T -u postgres db psql -X -d "nas_$product" -v "product=$product" -v "hostname=$(staging_hostname "$product")" < sample-stores.sql
 done
 compose up -d --wait tapkin kosykin assistant
 for product in tapkin kosykin assistant; do
@@ -137,11 +193,15 @@ ca_file=gateway/data/caddy/pki/authorities/local/root.crt
 curl --fail --silent --show-error --max-time 5 http://127.0.0.1:14080/root.crt | cmp -s "$ca_file" -
 [ "$(curl --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:14080/root.key)" = 404 ]
 for product in tapkin kosykin assistant; do
+  hostname=$(staging_hostname "$product")
   curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 \
     --cacert "$ca_file" \
-    --connect-to "$product.staging.test:443:127.0.0.1:14443" "https://$product.staging.test/api/health/ready"
+    --connect-to "$hostname:443:127.0.0.1:14443" "https://$hostname/api/health/ready"
   printf '\n'
   curl --fail --silent --show-error --max-time 15 --output /dev/null --cacert "$ca_file" \
-    --connect-to "$product.staging.test:443:127.0.0.1:14443" "https://$product.staging.test/"
+    --connect-to "$hostname:443:127.0.0.1:14443" "https://$hostname/"
 done
+if [ "$cloudflare" = true ] && [ "$local_images" = false ]; then
+  compose up -d --wait cloudflared
+fi
 compose ps

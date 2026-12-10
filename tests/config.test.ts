@@ -45,8 +45,23 @@ describe("runtime configuration", () => {
   });
 
   it.each([
+    ["tapkin", "nas-staging.tapkin.com.au"],
+    ["kosykin", "nas-staging.kosykin.com.au"],
+    ["assistant", "asistentes-staging.tapkin.com.au"],
+  ])("accepts the designated private Cloudflare hostname for %s", (product, hostname) => {
+    const appUrl = `https://${hostname}`;
+    expect(parseRuntimeConfig({
+      ...nasStaging, APP_URL: appUrl, NAS_STAGING_PRODUCT: product,
+      DATABASE_URL: nasStaging.DATABASE_URL.replaceAll("nas_tapkin", `nas_${product}`),
+      DATABASE_EXPECTED_NAME: `nas_${product}`,
+    }).appUrl).toBe(appUrl);
+  });
+
+  it.each([
     [{ APP_ENV: "production" }, "requires APP_ENV=staging"],
     [{ APP_URL: "https://kosykin.staging.test" }, "private hostname"],
+    [{ APP_URL: "https://nas-staging.kosykin.com.au" }, "private hostname"],
+    [{ APP_URL: "https://staging.tapkin.com.au" }, "private hostname"],
     [{ DATABASE_URL: nasStaging.DATABASE_URL.replace("/nas_tapkin?", "/nas_kosykin?") }, "does not match DATABASE_EXPECTED_NAME"],
     [{ DATABASE_URL: nasStaging.DATABASE_URL.replace("strict", "accept_invalid_certs") }, "certificate authority"],
     [{ UPLOAD_DIR: "/tmp/uploads" }, "dedicated media mount"],

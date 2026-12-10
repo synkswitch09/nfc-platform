@@ -19,6 +19,15 @@ Run `./scripts/nas-staging.ps1 -Target <user>@<nas> -Action Tunnel` to forward H
 
 On Windows, use `-Action OpenBrowser` to open the three sites in a dedicated Chrome or Edge profile with local name resolution. On first use, the action asks before adding the staging CA to the current user's Windows trust store. Closing the tunnel leaves that certificate in the store. To remove it later, use the certificate manager for the current user and match its displayed thumbprint.
 
+## Optional Cloudflare private access
+
+Use a Cloudflare Zero Trust Free organization and a remotely managed tunnel dedicated to NAS staging. Cloudflare One Client in Traffic and DNS mode provides private access away from home. Create only **Private hostname** routes on this connector. The existing GoDaddy records and nameservers continue serving Azure. [Private hostname routes](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/private-net/cloudflared/connect-private-hostname/)
+
+1. Restrict device enrollment to the staging testers and enable the Gateway TCP and UDP proxy. Add a private self-hosted Access application for the three hostnames on TCP 443 and an Allow policy for only the approved identities. Keep the three private destinations within the Cloudflare One Client's split tunnel routes. [Private Access applications](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/non-http/self-hosted-private-app/) · [Split Tunnels](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/cloudflare-one-client/configure/route-traffic/split-tunnels/)
+2. Create the remotely managed staging tunnel. From the NAS worktree, run `./scripts/nas-staging.ps1 -Target <user>@<nas> -Action Deploy -Interactive -Cloudflare` against a revision with published NAS images. Enter the tunnel token at the hidden terminal prompt after sudo. The NAS stores it in a separate read-only container mount.
+3. On the connected tunnel, add private hostname routes for `nas-staging.tapkin.com.au`, `nas-staging.kosykin.com.au` and `asistentes-staging.tapkin.com.au`. The connector resolves these names through Docker DNS on its dedicated gateway network. Do not create an IPv4 range route or a Published application route on this tunnel.
+4. On a device enrolled through Cloudflare One Client, open the hostnames using the staging gateway CA. Use the CA already exported by the SSH helper on Windows or trust it in the authorized test browser on another device. Confirm the three URLs on a connection outside the home and verify that an unenrolled or unauthorized device cannot reach staging. The usual SSH browser command still works on the LAN and discovers the active hostnames from the gateway.
+
 ## Content transfer
 
 Run `psql -X -W -d 'service=azure-readonly' -f scripts/nas-content-inventory.sql` with a local libpq service configured for a read-only Azure role over verified TLS. The inventory returns counts without selecting customer or workspace details. Record the counts and compare them after importing approved content.

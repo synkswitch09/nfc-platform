@@ -41,10 +41,16 @@ WHERE "id" IN (
   '00000000-0000-4000-8100-000000000005', '00000000-0000-4000-8100-000000000006'
 );
 
+UPDATE "StoreDomain"
+SET "isPrimary" = false, "updatedAt" = CURRENT_TIMESTAMP
+WHERE "environment" = 'STAGING' AND "isPrimary" AND "hostname" <> :'hostname';
+
 INSERT INTO "StoreDomain" ("id", "storeId", "environment", "hostname", "isPrimary", "updatedAt")
-SELECT gen_random_uuid(), "id", 'STAGING', "slug" || '.staging.test', true, CURRENT_TIMESTAMP
+SELECT gen_random_uuid(), "id", 'STAGING', :'hostname', true, CURRENT_TIMESTAMP
 FROM "Store"
 WHERE "slug" = :'product' AND :'product' <> 'assistant'
-ON CONFLICT ("environment", "hostname") DO NOTHING;
+ON CONFLICT ("environment", "hostname") DO UPDATE
+SET "isPrimary" = true, "updatedAt" = CURRENT_TIMESTAMP
+WHERE "StoreDomain"."storeId" = EXCLUDED."storeId";
 
 COMMIT;

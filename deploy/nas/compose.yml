@@ -16,7 +16,7 @@ x-env: &env
   UPLOAD_DIR: /app/data/uploads
   EMAIL_MODE: sandbox
   EMAIL_TEST_OUTBOX_PATH: /app/data/mail/outbox.jsonl
-  AI_ASSISTANTS_ORIGIN: https://assistant.staging.test
+  AI_ASSISTANTS_ORIGIN: https://${NAS_ASSISTANT_HOST:-assistant.staging.test}
 
 x-migrator: &migrator
   image: ${NAS_MIGRATOR_IMAGE:?Set NAS_MIGRATOR_IMAGE}
@@ -56,7 +56,7 @@ services:
     environment:
       <<: *env
       NAS_STAGING_PRODUCT: tapkin
-      APP_URL: https://tapkin.staging.test
+      APP_URL: https://${NAS_TAPKIN_HOST:-tapkin.staging.test}
       DATABASE_EXPECTED_NAME: nas_tapkin
       DATABASE_URL: &tapkin-db "postgresql://nas_tapkin:${TAPKIN_PASSWORD:?Run bootstrap}@db:5432/nas_tapkin?sslmode=require&sslcert=/run/nas-ca/ca.crt&sslaccept=strict"
       SESSION_SECRET: ${TAPKIN_SESSION:?Run bootstrap}
@@ -72,7 +72,7 @@ services:
     environment:
       <<: *env
       NAS_STAGING_PRODUCT: kosykin
-      APP_URL: https://kosykin.staging.test
+      APP_URL: https://${NAS_KOSYKIN_HOST:-kosykin.staging.test}
       DATABASE_EXPECTED_NAME: nas_kosykin
       DATABASE_URL: &kosykin-db "postgresql://nas_kosykin:${KOSYKIN_PASSWORD:?Run bootstrap}@db:5432/nas_kosykin?sslmode=require&sslcert=/run/nas-ca/ca.crt&sslaccept=strict"
       SESSION_SECRET: ${KOSYKIN_SESSION:?Run bootstrap}
@@ -88,7 +88,7 @@ services:
     environment:
       <<: *env
       NAS_STAGING_PRODUCT: assistant
-      APP_URL: https://assistant.staging.test
+      APP_URL: https://${NAS_ASSISTANT_HOST:-assistant.staging.test}
       AI_ASSISTANTS_EMAIL_STORE: assistant
       DATABASE_EXPECTED_NAME: nas_assistant
       DATABASE_URL: &assistant-db "postgresql://nas_assistant:${ASSISTANT_PASSWORD:?Run bootstrap}@db:5432/nas_assistant?sslmode=require&sslcert=/run/nas-ca/ca.crt&sslaccept=strict"
@@ -108,12 +108,21 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
     ports: ["127.0.0.1:14443:443", "127.0.0.1:14080:8080"]
+    environment:
+      NAS_TAPKIN_HOST: ${NAS_TAPKIN_HOST:-tapkin.staging.test}
+      NAS_KOSYKIN_HOST: ${NAS_KOSYKIN_HOST:-kosykin.staging.test}
+      NAS_ASSISTANT_HOST: ${NAS_ASSISTANT_HOST:-assistant.staging.test}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./gateway/data:/data
       - ./gateway/config:/config
     networks:
       ingress: { gw_priority: 1 }
+      tunnel:
+        aliases:
+          - ${NAS_TAPKIN_HOST:-tapkin.staging.test}
+          - ${NAS_KOSYKIN_HOST:-kosykin.staging.test}
+          - ${NAS_ASSISTANT_HOST:-assistant.staging.test}
       tapkin: {}
       kosykin: {}
       assistant: {}
@@ -122,6 +131,24 @@ services:
       interval: 3s
       timeout: 2s
       retries: 20
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2
+    profiles: [cloudflare]
+    user: "65532:65532"
+    restart: unless-stopped
+    mem_limit: 192m
+    read_only: true
+    cap_drop: [ALL]
+    command: [tunnel, --no-autoupdate, run, --token-file, /run/secrets/cloudflare-token]
+    volumes:
+      - ./cloudflare/token:/run/secrets/cloudflare-token:ro
+    networks:
+      cloudflare-egress: { gw_priority: 1 }
+      tunnel: {}
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 
   migrate-tapkin:
     <<: *migrator
@@ -141,6 +168,8 @@ services:
 
 networks:
   ingress: {}
+  tunnel: { internal: true }
+  cloudflare-egress: {}
   tapkin: { internal: true }
   kosykin: { internal: true }
   assistant: { internal: true }

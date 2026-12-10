@@ -5,6 +5,11 @@ import { googleOAuthStores } from "@/lib/google-oauth-config";
 export const appEnvironments = ["development", "staging", "production"] as const;
 export type AppEnvironment = (typeof appEnvironments)[number];
 const nasStagingProducts = ["tapkin", "kosykin", "assistant"] as const;
+const nasCloudflareHosts = {
+  tapkin: "nas-staging.tapkin.com.au",
+  kosykin: "nas-staging.kosykin.com.au",
+  assistant: "asistentes-staging.tapkin.com.au",
+};
 
 const blankToUndefined = (value: unknown) => typeof value === "string" && value.trim() === "" ? undefined : value;
 const optionalString = z.preprocess(blankToUndefined, z.string().trim().min(1).optional());
@@ -86,7 +91,8 @@ const runtimeConfigSchema = z.object({
     if (value.EMAIL_MODE !== "sandbox" || value.EMAIL_TEST_OUTBOX_PATH !== "/app/data/mail/outbox.jsonl" || value.EMAIL_WEBHOOK_URL || value.EMAIL_WEBHOOK_SECRET || value.EMAIL_PROVIDER !== "webhook") issue("EMAIL_MODE", "NAS staging requires its local sandbox outbox");
     if (value.STRIPE_SECRET_KEY || value.STRIPE_WEBHOOK_SECRET || value.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || value.AI_ASSISTANTS_STRIPE_RESPOND_PRICE) issue("STRIPE_SECRET_KEY", "Payments are disabled in private NAS staging");
     const origin = URL.parse(value.APP_URL);
-    if (!origin || origin.origin !== value.APP_URL || origin.hostname !== `${nasProduct}.staging.test`) issue("APP_URL", "Use the private hostname for this NAS staging product");
+    const allowedHosts = [`${nasProduct}.staging.test`, nasCloudflareHosts[nasProduct]];
+    if (!origin || origin.origin !== value.APP_URL || origin.port || !allowedHosts.includes(origin.hostname)) issue("APP_URL", "Use the private hostname for this NAS staging product");
   }
   const paired = (first: string | undefined, second: string | undefined, firstName: string, secondName: string) => {
     if (Boolean(first) !== Boolean(second)) issue(first ? secondName : firstName, `${firstName} and ${secondName} must be configured together`);

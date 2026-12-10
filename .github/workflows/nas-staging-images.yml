@@ -43,7 +43,7 @@ jobs:
       - name: Smoke test the private NAS staging stack
         run: |
           sudo sh deploy/nas/bootstrap.sh "$PWD/deploy/nas" "$GITHUB_SHA" --local-images
-          sudo sh deploy/nas/bootstrap.sh "$PWD/deploy/nas" "$GITHUB_SHA" --local-images
+          sudo sh deploy/nas/bootstrap.sh "$PWD/deploy/nas" "$GITHUB_SHA" --local-images --cloudflare
       - name: Publish tested images
         run: |
           docker push "$RUNNER_IMAGE"

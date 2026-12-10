@@ -11,10 +11,14 @@ param(
     [string] $HostKeyAlias,
     [ValidatePattern('^[a-f0-9]{40}$')]
     [string] $Revision,
+    [switch] $Cloudflare,
     [switch] $Interactive
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Cloudflare -and ($Action -ne 'Deploy' -or -not $Interactive)) {
+    throw 'Use -Cloudflare with -Action Deploy -Interactive to enter a new tunnel token locally.'
+}
 $connectionOptions = @('-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8')
 if ($HostKeyAlias) {
     $connectionOptions += @('-o', "HostKeyAlias=$HostKeyAlias")
@@ -118,6 +122,17 @@ if ($Action -in @('Tunnel', 'OpenBrowser')) {
         exit $LASTEXITCODE
     }
 
+    $localHosts = @('tapkin.staging.test', 'kosykin.staging.test', 'assistant.staging.test')
+    $cloudflareHosts = @('nas-staging.tapkin.com.au', 'nas-staging.kosykin.com.au', 'asistentes-staging.tapkin.com.au')
+    $activeHosts = & ssh @sshOptions -o BatchMode=yes -T $Target 'curl -fs --max-time 5 http://127.0.0.1:14080/staging-hostnames || true'
+    if (-not $activeHosts -or $activeHosts -ceq ($localHosts -join ',')) {
+        $siteHosts = $localHosts
+    } elseif ($activeHosts -ceq ($cloudflareHosts -join ',')) {
+        $siteHosts = $cloudflareHosts
+    } else {
+        throw 'El NAS devolvió una lista de dominios inesperada.'
+    }
+
     $browser = @(
         "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
         "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"
@@ -138,7 +153,7 @@ if ($Action -in @('Tunnel', 'OpenBrowser')) {
 const { readFileSync } = require("node:fs");
 const https = require("node:https");
 const { setTimeout } = require("node:timers/promises");
-const host = "tapkin.staging.test";
+const host = process.argv[4];
 const ca = readFileSync(process.argv[2]);
 const port = Number(process.argv[3]);
 
@@ -166,7 +181,7 @@ function probe() {
     }
   }
 })().catch(error => { console.error(error.message); process.exitCode = 1; });
-'@ | node - $caFile $localPort
+'@ | node - $caFile $localPort $siteHosts[0]
         if ($LASTEXITCODE -ne 0) { throw 'No se pudo verificar el gateway por el túnel HTTPS.' }
 
         $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($caFile)
@@ -183,14 +198,12 @@ function probe() {
         }
 
         $profile = Join-Path $env:LOCALAPPDATA ('NfcNasStaging\' + [IO.Path]::GetFileNameWithoutExtension($browser))
+        $dnsMappings = ($siteHosts | ForEach-Object { "MAP $_ 127.0.0.1:$localPort" }) -join ', '
         $browserOptions = @(
             "--user-data-dir=`"$profile`""
-            "--host-resolver-rules=`"MAP *.staging.test 127.0.0.1:$localPort`""
+            "--host-resolver-rules=`"$dnsMappings`""
             '--no-proxy-server'
-            'https://tapkin.staging.test'
-            'https://kosykin.staging.test'
-            'https://assistant.staging.test'
-        )
+        ) + @($siteHosts | ForEach-Object { "https://$_" })
         Start-Process -FilePath $browser -ArgumentList $browserOptions
         Write-Host 'Mantén esta terminal abierta mientras usas staging. Pulsa Ctrl+C para cerrar el túnel.'
         while (-not $tunnel.HasExited) { Start-Sleep -Seconds 1 }
@@ -209,6 +222,13 @@ if ($Revision) {
 }
 if ($LASTEXITCODE -ne 0 -or $candidates.Count -eq 0 -or ($candidates -cnotmatch '^[a-f0-9]{40}$')) {
     throw 'Run Deploy from the NAS staging worktree or specify a local NAS commit with -Revision.'
+}
+if ($Cloudflare) {
+    $candidates = @(foreach ($candidate in $candidates) {
+        & git -C $repository grep -q 'cloudflare/cloudflared' $candidate -- deploy/nas/compose.yml
+        if ($LASTEXITCODE -eq 0) { $candidate }
+    })
+    if ($candidates.Count -eq 0) { throw 'The selected NAS revision has no Cloudflare connector.' }
 }
 
 $findPublished = @'
@@ -257,7 +277,8 @@ try {
     $prepare = "tar -xf $scratch/bundle.tar -C $scratch && (tr -d '\015' < $bootstrap | cmp -s $bootstrap -) && sh -n $bootstrap"
     & ssh @batchOptions -T $Target $prepare
     if ($LASTEXITCODE -ne 0) { throw 'The extracted NAS bootstrap must be a POSIX shell script with LF line endings.' }
-    & ssh @batchOptions $tty $Target "$sudo sh $bootstrap $scratch/deploy/nas $deployRevision"
+    $bootstrapOptions = if ($Cloudflare) { ' --cloudflare' } else { '' }
+    & ssh @batchOptions $tty $Target "$sudo sh $bootstrap $scratch/deploy/nas $deployRevision$bootstrapOptions"
     if ($LASTEXITCODE -ne 0) { throw "NAS staging deployment failed (SSH exit $LASTEXITCODE)." }
 } finally {
     if ($scratch -is [string] -and $scratch -cmatch '^/tmp/nas-staging\.[A-Za-z0-9]{8}$') {

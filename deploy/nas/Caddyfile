@@ -4,17 +4,17 @@
 	auto_https disable_redirects
 }
 
-tapkin.staging.test {
+{$NAS_TAPKIN_HOST:tapkin.staging.test} {
 	tls internal
 	reverse_proxy tapkin:3000
 }
 
-kosykin.staging.test {
+{$NAS_KOSYKIN_HOST:kosykin.staging.test} {
 	tls internal
 	reverse_proxy kosykin:3000
 }
 
-assistant.staging.test {
+{$NAS_ASSISTANT_HOST:assistant.staging.test} {
 	tls internal
 	reverse_proxy assistant:3000
 }
@@ -24,6 +24,9 @@ http://:8080 {
 	handle @root_ca {
 		root * /data/caddy/pki/authorities/local
 		file_server
+	}
+	handle /staging-hostnames {
+		respond "{$NAS_TAPKIN_HOST:tapkin.staging.test},{$NAS_KOSYKIN_HOST:kosykin.staging.test},{$NAS_ASSISTANT_HOST:assistant.staging.test}"
 	}
 	respond 404
 }
