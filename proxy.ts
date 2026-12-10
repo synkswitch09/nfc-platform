@@ -8,6 +8,20 @@ import { localeCookieName } from "@/lib/i18n";
 
 export async function proxy(request: NextRequest) {
   const assistantHost = isAssistantHost(request.headers.get("host"));
+  const nasProduct = process.env.NAS_STAGING_PRODUCT;
+  if (nasProduct) {
+    const pathname = request.nextUrl.pathname;
+    const health = ["/api/health/live", "/api/health/ready"].includes(pathname);
+    const localHealth = health && request.headers.get("host") === "127.0.0.1:3000";
+    const canonicalHost = new URL(process.env.APP_URL!).host;
+    const assistantRoute = pathname === "/assistant-widget.js" || pathname.startsWith("/api/assistants/");
+    const assistantApi = /^\/api\/assistants\/(auth|workspaces|chat)(\/|$)/.test(pathname);
+    const assistantExternal = /^\/api\/assistants\/workspaces\/[^/]+\/(meta|telegram|voice|growth)(\/|$)/.test(pathname);
+    const commerceExternal = /^\/api\/(checkout|stripe|shippit|integrations|print-agent|analytics)(\/|$)|^\/api\/admin\/(etsy|stores)(\/|$)|^\/api\/auth\/oauth(\/|$)|^\/admin\/platform(\/|$)|^\/api\/admin\/.*\/shippit(\/|$)/.test(pathname);
+    const kosykinNfc = nasProduct === "kosykin" && /^\/(t|activate|api\/tags|admin\/tags|api\/admin\/tags|dashboard\/tags)(\/|$)/.test(pathname);
+    if (!localHealth && (request.headers.get("host") !== canonicalHost || assistantHost !== (nasProduct === "assistant"))) return new NextResponse("Not found", { status: 404 });
+    if ((!assistantHost && assistantRoute) || (assistantHost && pathname.startsWith("/api/") && !health && (!assistantApi || assistantExternal)) || commerceExternal || kosykinNfc) return new NextResponse("Not found", { status: 404 });
+  }
   if (!assistantHost && request.nextUrl.pathname.startsWith("/assistant-portal")) return new NextResponse("Not found", { status: 404 });
   if (assistantHost && request.nextUrl.pathname.startsWith("/api/") && !request.nextUrl.pathname.startsWith("/api/assistants/") && !request.nextUrl.pathname.startsWith("/api/health/")) return new NextResponse("Not found", { status: 404 });
   const previewMode = currentAppEnvironment() === "production" && process.env.PRODUCTION_PREVIEW_MODE === "true";

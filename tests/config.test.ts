@@ -2,6 +2,19 @@ import { describe, expect, it } from "vitest";
 import { oauthCallbackUrl, parseRuntimeConfig, publicTagUrl, searchEnginePolicy } from "@/lib/config";
 
 const secret = "a-secret-value-with-more-than-32-characters";
+const nasStaging = {
+  APP_ENV: "staging",
+  NAS_STAGING_PRODUCT: "tapkin",
+  APP_URL: "https://tapkin.staging.test",
+  DATABASE_URL: "postgresql://nas_tapkin:password@db:5432/nas_tapkin?sslmode=require&sslcert=/run/nas-ca/ca.crt&sslaccept=strict",
+  DATABASE_EXPECTED_NAME: "nas_tapkin",
+  SESSION_SECRET: secret,
+  ACTIVATION_PEPPER: `${secret}-pepper`,
+  STORAGE_ENVIRONMENT: "staging",
+  UPLOAD_DIR: "/app/data/uploads",
+  EMAIL_MODE: "sandbox",
+  EMAIL_TEST_OUTBOX_PATH: "/app/data/mail/outbox.jsonl",
+};
 const nonDevelopment = (appEnv: "staging" | "production") => ({
   APP_ENV: appEnv,
   APP_URL: `https://${appEnv === "staging" ? "staging." : ""}tapkin.com.au`,
@@ -22,6 +35,27 @@ const nonDevelopment = (appEnv: "staging" | "production") => ({
 });
 
 describe("runtime configuration", () => {
+  it("uses private NAS staging with local media and sandbox email capture", () => {
+    expect(parseRuntimeConfig(nasStaging)).toMatchObject({
+      appEnv: "staging", checkoutEnabled: false,
+      storage: { provider: "local", uploadDir: "/app/data/uploads" },
+      email: { mode: "sandbox", testOutboxPath: "/app/data/mail/outbox.jsonl" },
+    });
+    expect(() => parseRuntimeConfig({ ...nasStaging, NAS_STAGING_PRODUCT: undefined })).toThrow("durable storage provider");
+  });
+
+  it.each([
+    [{ APP_ENV: "production" }, "requires APP_ENV=staging"],
+    [{ APP_URL: "https://kosykin.staging.test" }, "private hostname"],
+    [{ DATABASE_URL: nasStaging.DATABASE_URL.replace("/nas_tapkin?", "/nas_kosykin?") }, "does not match DATABASE_EXPECTED_NAME"],
+    [{ DATABASE_URL: nasStaging.DATABASE_URL.replace("strict", "accept_invalid_certs") }, "certificate authority"],
+    [{ UPLOAD_DIR: "/tmp/uploads" }, "dedicated media mount"],
+    [{ STRIPE_SECRET_KEY: "sk_test_example" }, "Payments are disabled"],
+    [{ EMAIL_WEBHOOK_URL: "https://email.example/send" }, "requires its local sandbox outbox"],
+  ] as const)("rejects NAS staging configuration with %o", (overrides, error) => {
+    expect(() => parseRuntimeConfig({ ...nasStaging, ...overrides })).toThrow(error);
+  });
+
   it("accepts safe development defaults", () => {
     const config = parseRuntimeConfig({ APP_ENV: "development" });
     expect(config.appUrl).toBe("http://localhost:3000");

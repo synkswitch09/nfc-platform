@@ -6,3 +6,5 @@ coverage
 *.log
 data
 upload
+**/codex-nas-handoff.md
+.nas-staging-worktree

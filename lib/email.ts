@@ -22,8 +22,12 @@ export async function sendTransactionalEmail(input: { to: string; subject: strin
   const prepared = input.prepared ?? { ...rendered, sender: currentSender };
   if (!input.prepared && input.onPrepared) await input.onPrepared(prepared);
   const { subject, text, html, sender } = prepared;
-  if (email.mode === "mock") {
+  if (email.mode === "mock" || (email.mode === "sandbox" && email.testOutboxPath)) {
     if (email.testOutboxPath) {
+      if (email.mode === "sandbox") {
+        await appendFile(email.testOutboxPath, `${JSON.stringify({ to: input.to, subject, text, html, from: sender.from, createdAt: new Date().toISOString() })}\n`, { encoding: "utf8", mode: 0o600 });
+        return true;
+      }
       await appendFile(email.testOutboxPath, `${JSON.stringify({ ...input, subject, text, html, from: sender.from, attachments: input.attachments?.map(({ filename, content }) => ({ filename, size: content.length })), createdAt: new Date().toISOString() })}\n`, { encoding: "utf8", mode: 0o600 });
     }
     logEvent("info", "email_mocked", { messageType: input.subject, recipientDomain: input.to.split("@")[1] ?? "invalid" });

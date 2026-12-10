@@ -1,23 +1,26 @@
-# NAS operations runbook
+# NAS staging operations
 
-## Deployment
+Tapkin, Kosykin and the assistant portal run as three services. One dedicated PostgreSQL instance hosts three databases with independent logins and TLS. The databases share memory, disk and maintenance. Each service has its own network, session secret, media directory and sandbox outbox under `/volume1/Apps/platform/staging`.
 
-1. Place the repository and a private `.env` on encrypted NAS storage. Never add `.env` to Git.
-2. Set independent `POSTGRES_PASSWORD`, `SESSION_SECRET` and `ACTIVATION_PEPPER` values, the public HTTPS `APP_URL`, and any Stripe, email and OAuth credentials.
-3. Terminate TLS at the NAS reverse proxy. Expose only HTTPS publicly; keep PostgreSQL on loopback and set `TRUST_PROXY=true` only when the proxy overwrites forwarded headers and direct port 3000 access is blocked.
-4. Run `docker compose pull && docker compose up -d --build`. The app applies committed migrations before starting.
-5. Check `docker compose ps`, `curl --fail https://your-domain.example/api/health`, sign-in, product media and one non-sensitive test tag.
+## Access and deployment
 
-## Backups
+1. Enable LAN SSH in the NAS panel and confirm its address and port. In your local PowerShell, run `ssh <user>@<nas>` to enroll the host after comparing its fingerprint with a trusted value. Enter passwords at the terminal prompts. For repeat deployment, select a dedicated SSH key in your local OpenSSH configuration or agent.
+2. From this worktree, run `./scripts/nas-staging.ps1 -Target <user>@<nas> -Interactive` for the read-only preflight. It checks disk, memory, Docker and the staging directory. Drop `-Interactive` to check unattended access.
+3. Publish the NAS branch to GitHub to trigger **Build NAS staging images**. The workflow validates the revision, builds the runner and migrator, smoke-tests the stack twice and publishes both images under SHA tags. If GHCR requires authentication, sign in with a package-read credential on the NAS in the privileged Docker context used for deploy. Supply it locally to `docker login --password-stdin`.
+4. Run `./scripts/nas-staging.ps1 -Target <user>@<nas> -Action Deploy -Interactive` from the published revision. It transfers the committed NAS files over SSH, checks both image revisions, creates private secrets on the NAS and applies migrations one database at a time. It then checks readiness and blocked routes. Enter the sudo password in the local terminal when prompted. Omit `-Interactive` only if unattended sudo already works.
 
-Run `scripts/backup.sh /encrypted/off-device/backups` on a schedule. It captures the PostgreSQL database and the product-media volume, creates checksums, and prints the verification command. Copy backups off the NAS and encrypt them at rest.
+The initial stack uses local sandbox mail capture and disables payments and external workers. The apps bind to NAS loopback ports 13001, 13002 and 13003. PostgreSQL has no published port. The reserved hostnames `tapkin.staging.test`, `kosykin.staging.test` and `assistant.staging.test` need private HTTPS ingress for browser login and secure cookies. Preserve the expected Host header and protect access to the ingress. Azure deploy jobs and production DNS are independent of this flow.
 
-Run `scripts/verify-backup.sh /path/to/backup` after every backup. At least monthly, restore the newest set into a separate staging deployment and test login, an order, an image and a tag. Archive the result and restore duration.
+## Content transfer
 
-`scripts/restore.sh` replaces live data and therefore requires `CONFIRM_RESTORE=yes`. Stop public traffic first, keep the failed deployment intact for investigation, and verify the restored application before reopening traffic.
+Run `psql -X -W -d 'service=azure-readonly' -f scripts/nas-content-inventory.sql` with a local libpq service configured for a read-only Azure role over verified TLS. The inventory returns counts without selecting customer or workspace details. Record the counts and compare them after importing approved content.
 
-## Monitoring and incidents
+- Use the storefront release export and preview per store. It includes products, variants, CMS pages, sections and supported images. Review configuration values and rewrite production URLs, sender addresses, pixels and provider references before import. Inventory videos, promotion records, experience settings and loose media separately.
+- For assistants, select approved workspace settings, published prompts, knowledge and reviewed source resources. Assign fresh local owners and generate new widget identifiers. Exclude conversations, sessions, OAuth accounts, social connections, queued events, payment identifiers, campaigns and trading records.
+- Use a temporary isolated destination for the first import. Compare slugs, SKUs, prices, page counts, image checksums and ownership. Use staging-only accounts and test NFC tags. Preserve production NFC IDs, URLs and peppers in Azure.
 
-Monitor container restarts, `/api/health`, disk capacity, PostgreSQL connections, HTTP 5xx/429 rates, failed Stripe webhooks, failed logins/activations and backup age. Send alerts to a channel that is independent of the NAS.
+## Backup and operations
 
-On suspected credential exposure, rotate the affected provider key and application secrets, revoke sessions, preserve logs, and inspect `Admin > Audit log`. Rotating `ACTIVATION_PEPPER` invalidates every unclaimed code, so plan a replacement batch before doing so.
+Use a custom-format `pg_dump` per database with a matching copy of its media directory. Stop the relevant service for an application-consistent copy. Keep encrypted copies and checksums off the NAS and test restores in a disposable database. The legacy `scripts/backup.sh` and `scripts/restore.sh` expect the development Compose layout.
+
+Measure memory, swap, CPU and free disk after smoke tests and again after importing content. Preserve the bind mounts and secrets across redeployments. Monitor database TLS certificate expiry and check readiness for all three services after a restart.

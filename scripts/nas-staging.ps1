@@ -1,0 +1,126 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [ValidatePattern('^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$')]
+    [string] $Target,
+    [ValidateSet('Check', 'AuthorizeKey', 'Deploy')]
+    [string] $Action = 'Check',
+    [ValidateRange(1, 65535)]
+    [int] $Port = 22,
+    [ValidatePattern('^[A-Za-z0-9.-]+$')]
+    [string] $HostKeyAlias,
+    [switch] $Interactive
+)
+
+$ErrorActionPreference = 'Stop'
+$sshOptions = @('-p', "$Port", '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8')
+if ($HostKeyAlias) {
+    $sshOptions += @('-o', "HostKeyAlias=$HostKeyAlias")
+}
+
+$sshDirectory = Join-Path $env:USERPROFILE '.ssh'
+$identity = Join-Path $sshDirectory 'nas-staging-ed25519'
+
+if ($Action -eq 'AuthorizeKey') {
+    New-Item -ItemType Directory -Path $sshDirectory -Force | Out-Null
+    if (-not (Test-Path -LiteralPath $identity)) {
+        if (Test-Path -LiteralPath "$identity.pub") { throw 'The dedicated public key already exists without its private key.' }
+        & ssh-keygen -t ed25519 -f $identity -C 'nas-staging'
+        if ($LASTEXITCODE -ne 0) { throw 'SSH key generation failed.' }
+    }
+
+    $publicKey = (Get-Content -LiteralPath "$identity.pub" -Raw).Trim()
+    if ($publicKey -notmatch '^ssh-ed25519 ([A-Za-z0-9+/=]+)(?: [^\r\n]*)?$') {
+        throw 'The dedicated public key has an unexpected format.'
+    }
+    $keyData = $Matches[1]
+    $authorize = @'
+set -eu
+umask 077
+mkdir -p "$HOME/.ssh"
+keys="$HOME/.ssh/authorized_keys"
+if [ -L "$HOME/.ssh" ] || [ -L "$keys" ]; then
+  printf '%s\n' 'Ask the NAS administrator to enroll the public key.' >&2
+  exit 1
+fi
+touch "$keys"
+chmod 0700 "$HOME/.ssh"
+chmod 0600 "$keys"
+if ! grep -Fq 'ssh-ed25519 __KEY_DATA__' "$keys"; then
+  printf '\n%s\n' 'ssh-ed25519 __KEY_DATA__ nas-staging' >> "$keys"
+fi
+'@
+    & ssh @sshOptions -o PubkeyAuthentication=no $Target $authorize.Replace('__KEY_DATA__', $keyData).Replace("`r", '')
+    if ($LASTEXITCODE -ne 0) { throw 'SSH public key enrollment failed.' }
+
+    if ((Get-Service ssh-agent -ErrorAction SilentlyContinue).Status -eq 'Running') {
+        & ssh-add $identity
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'The dedicated key was enrolled on the NAS. Loading it into the Windows SSH agent failed.' }
+    }
+    $Action = 'Check'
+    $Interactive = $true
+}
+
+if (Test-Path -LiteralPath $identity) {
+    $sshOptions += @('-i', $identity, '-o', 'IdentitiesOnly=yes')
+}
+
+if ($Action -eq 'Check') {
+    $sudo = 'sudo -n'
+    if ($Interactive) {
+        $sshOptions += '-t'
+        $sudo = 'sudo'
+    } else {
+        $sshOptions += @('-o', 'BatchMode=yes')
+    }
+    $probe = @'
+set -e
+id
+df -h /volume1
+free -h
+command -v openssl
+for dir in /volume1/Apps/platform /volume1/Apps/platform/staging; do
+  if [ -d "$dir" ]; then ls -ld "$dir"; else printf 'Absent: %s\n' "$dir"; fi
+done
+__SUDO__ docker compose version
+__SUDO__ docker info --format={{.DockerRootDir}}
+__SUDO__ docker ps -a --format={{.Names}}
+'@
+    & ssh @sshOptions $Target $probe.Replace('__SUDO__', $sudo).Replace("`r", '')
+    exit $LASTEXITCODE
+}
+
+$repository = Split-Path -Parent $PSScriptRoot
+$revision = & git -C $repository rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[a-f0-9]{40}$') {
+    throw 'Run Deploy from the committed NAS staging revision.'
+}
+$archive = New-TemporaryFile
+$scratch = $null
+$batchOptions = $sshOptions + @('-o', 'BatchMode=yes')
+try {
+    & git -C $repository archive --format=tar "--output=$($archive.FullName)" $revision deploy/nas
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to package deployment files from Git.' }
+    $scratch = & ssh @batchOptions -T $Target 'umask 077; mktemp -d /tmp/nas-staging.XXXXXXXX'
+    if ($LASTEXITCODE -ne 0 -or $scratch -isnot [string] -or $scratch -cnotmatch '^/tmp/nas-staging\.[A-Za-z0-9]{8}$') {
+        throw 'Unable to create the private upload directory on the NAS.'
+    }
+    $payload = [Convert]::ToBase64String([IO.File]::ReadAllBytes($archive.FullName))
+    $payload | & ssh @batchOptions -T $Target "base64 -d > $scratch/bundle.tar"
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to upload the deployment archive.' }
+
+    $sudo = 'sudo -n'
+    $tty = '-T'
+    if ($Interactive) {
+        $sudo = 'sudo'
+        $tty = '-t'
+    }
+    & ssh @batchOptions $tty $Target "tar -xf $scratch/bundle.tar -C $scratch && $sudo sh $scratch/deploy/nas/bootstrap.sh $scratch/deploy/nas $revision"
+    if ($LASTEXITCODE -ne 0) { throw "NAS staging deployment failed (SSH exit $LASTEXITCODE)." }
+} finally {
+    if ($scratch -is [string] -and $scratch -cmatch '^/tmp/nas-staging\.[A-Za-z0-9]{8}$') {
+        $bundle = "$scratch/deploy/nas"
+        & ssh @batchOptions -T $Target "rm -f $scratch/bundle.tar $bundle/bootstrap.sh $bundle/compose.yml $bundle/pg_hba.conf $bundle/postgres-roles.sql $bundle/sample-stores.sql; rmdir $bundle $scratch/deploy $scratch 2>/dev/null || true"
+    }
+    Remove-Item -LiteralPath $archive.FullName -ErrorAction SilentlyContinue
+}

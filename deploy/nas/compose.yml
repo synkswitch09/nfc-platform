@@ -1,0 +1,125 @@
+name: nfc-nas-staging
+
+x-runner: &runner
+  image: ${NAS_RUNNER_IMAGE:?Set NAS_RUNNER_IMAGE}
+  restart: unless-stopped
+  mem_limit: 768m
+  pids_limit: 200
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-env: &env
+  APP_ENV: staging
+  STORAGE_PROVIDER: local
+  STORAGE_ENVIRONMENT: staging
+  UPLOAD_DIR: /app/data/uploads
+  EMAIL_MODE: sandbox
+  EMAIL_TEST_OUTBOX_PATH: /app/data/mail/outbox.jsonl
+  AI_ASSISTANTS_ORIGIN: https://assistant.staging.test
+
+x-migrator: &migrator
+  image: ${NAS_MIGRATOR_IMAGE:?Set NAS_MIGRATOR_IMAGE}
+  profiles: [migration]
+  mem_limit: 512m
+  restart: "no"
+
+services:
+  db:
+    image: mirror.gcr.io/library/postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    restart: unless-stopped
+    mem_limit: 1g
+    shm_size: 128m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    command: [postgres, -c, ssl=on, -c, ssl_cert_file=/run/nas-tls/server.crt, -c, ssl_key_file=/run/nas-tls/server.key, -c, hba_file=/bootstrap/pg_hba.conf, -c, shared_buffers=128MB]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run bootstrap}
+      TAPKIN_PASSWORD: ${TAPKIN_PASSWORD:?Run bootstrap}
+      KOSYKIN_PASSWORD: ${KOSYKIN_PASSWORD:?Run bootstrap}
+      ASSISTANT_PASSWORD: ${ASSISTANT_PASSWORD:?Run bootstrap}
+    volumes:
+      - ./postgres/data:/var/lib/postgresql/data
+      - ./postgres/tls:/run/nas-tls:ro
+      - ./postgres-roles.sql:/bootstrap/roles.sql:ro
+      - ./pg_hba.conf:/bootstrap/pg_hba.conf:ro
+    networks: [tapkin, kosykin, assistant]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  tapkin:
+    <<: *runner
+    ports: ["127.0.0.1:13001:3000"]
+    environment:
+      <<: *env
+      NAS_STAGING_PRODUCT: tapkin
+      APP_URL: https://tapkin.staging.test
+      DATABASE_EXPECTED_NAME: nas_tapkin
+      DATABASE_URL: &tapkin-db "postgresql://nas_tapkin:${TAPKIN_PASSWORD:?Run bootstrap}@db:5432/nas_tapkin?sslmode=require&sslcert=/run/nas-ca/ca.crt&sslaccept=strict"
+      SESSION_SECRET: ${TAPKIN_SESSION:?Run bootstrap}
+      ACTIVATION_PEPPER: ${TAPKIN_PEPPER:?Run bootstrap}
+    volumes:
+      - &ca ./postgres/tls/ca.crt:/run/nas-ca/ca.crt:ro
+      - ./tapkin/media:/app/data/uploads
+      - ./tapkin/mail:/app/data/mail
+    networks: [tapkin]
+
+  kosykin:
+    <<: *runner
+    ports: ["127.0.0.1:13002:3000"]
+    environment:
+      <<: *env
+      NAS_STAGING_PRODUCT: kosykin
+      APP_URL: https://kosykin.staging.test
+      DATABASE_EXPECTED_NAME: nas_kosykin
+      DATABASE_URL: &kosykin-db "postgresql://nas_kosykin:${KOSYKIN_PASSWORD:?Run bootstrap}@db:5432/nas_kosykin?sslmode=require&sslcert=/run/nas-ca/ca.crt&sslaccept=strict"
+      SESSION_SECRET: ${KOSYKIN_SESSION:?Run bootstrap}
+      ACTIVATION_PEPPER: ${KOSYKIN_PEPPER:?Run bootstrap}
+    volumes:
+      - *ca
+      - ./kosykin/media:/app/data/uploads
+      - ./kosykin/mail:/app/data/mail
+    networks: [kosykin]
+
+  assistant:
+    <<: *runner
+    ports: ["127.0.0.1:13003:3000"]
+    environment:
+      <<: *env
+      NAS_STAGING_PRODUCT: assistant
+      APP_URL: https://assistant.staging.test
+      AI_ASSISTANTS_EMAIL_STORE: assistant
+      DATABASE_EXPECTED_NAME: nas_assistant
+      DATABASE_URL: &assistant-db "postgresql://nas_assistant:${ASSISTANT_PASSWORD:?Run bootstrap}@db:5432/nas_assistant?sslmode=require&sslcert=/run/nas-ca/ca.crt&sslaccept=strict"
+      SESSION_SECRET: ${ASSISTANT_SESSION:?Run bootstrap}
+      ACTIVATION_PEPPER: ${ASSISTANT_PEPPER:?Run bootstrap}
+    volumes:
+      - *ca
+      - ./assistant/media:/app/data/uploads
+      - ./assistant/mail:/app/data/mail
+    networks: [assistant]
+
+  migrate-tapkin:
+    <<: *migrator
+    environment: { DATABASE_URL: *tapkin-db }
+    volumes: [*ca]
+    networks: [tapkin]
+  migrate-kosykin:
+    <<: *migrator
+    environment: { DATABASE_URL: *kosykin-db }
+    volumes: [*ca]
+    networks: [kosykin]
+  migrate-assistant:
+    <<: *migrator
+    environment: { DATABASE_URL: *assistant-db }
+    volumes: [*ca]
+    networks: [assistant]
+
+networks:
+  tapkin: { internal: true }
+  kosykin: { internal: true }
+  assistant: { internal: true }

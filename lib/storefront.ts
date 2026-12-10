@@ -263,7 +263,7 @@ export async function resolveStorefront(
     where: { environment_hostname: { environment, hostname } },
     include: { store: { include: { domains: true } } },
   });
-  if (!domain) throw new UnknownStorefrontError(hostname);
+  if (!domain || (process.env.NAS_STAGING_PRODUCT && domain.store.slug !== process.env.NAS_STAGING_PRODUCT)) throw new UnknownStorefrontError(hostname);
   return mapStorefront(domain.store, hostname, environment);
 }
 
