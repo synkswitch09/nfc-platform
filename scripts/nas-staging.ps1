@@ -1,9 +1,9 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [ValidatePattern('^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$')]
     [string] $Target,
-    [ValidateSet('Check', 'AuthorizeKey', 'Deploy', 'EnableTunnel', 'Tunnel')]
+    [ValidateSet('Check', 'AuthorizeKey', 'Deploy', 'EnableTunnel', 'Tunnel', 'OpenBrowser')]
     [string] $Action = 'Check',
     [ValidateRange(1, 65535)]
     [int] $Port = 22,
@@ -101,7 +101,7 @@ __SUDO__ docker ps -a --format={{.Names}}
     exit $LASTEXITCODE
 }
 
-if ($Action -eq 'Tunnel') {
+if ($Action -in @('Tunnel', 'OpenBrowser')) {
     $pemLines = & ssh @sshOptions -o BatchMode=yes -T $Target 'curl -fsS --max-time 5 http://127.0.0.1:14080/root.crt'
     $pem = $pemLines -join "`n"
     if ($LASTEXITCODE -ne 0 -or $pem -cnotmatch '\A-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE-----\z') {
@@ -109,10 +109,95 @@ if ($Action -eq 'Tunnel') {
     }
     $caFile = Join-Path ([IO.Path]::GetTempPath()) 'nfc-nas-staging-root.crt'
     [IO.File]::WriteAllText($caFile, "$pem`n", [Text.Encoding]::ASCII)
-    Write-Host "Staging CA certificate: $caFile"
-    Write-Host 'Keeping the private HTTPS tunnel open on 127.0.0.1:443. Press Ctrl+C to close it.'
-    & ssh @sshOptions -o BatchMode=yes -o ExitOnForwardFailure=yes -N -T -L '127.0.0.1:443:127.0.0.1:14443' $Target
-    exit $LASTEXITCODE
+    $localPort = if ($Action -eq 'Tunnel') { 443 } else { 15443 }
+    $forward = @('-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-N', '-T', '-L', "127.0.0.1:${localPort}:127.0.0.1:14443", $Target)
+    if ($Action -eq 'Tunnel') {
+        Write-Host "Staging CA certificate: $caFile"
+        Write-Host 'Keeping the private HTTPS tunnel open on 127.0.0.1:443. Press Ctrl+C to close it.'
+        & ssh @sshOptions @forward
+        exit $LASTEXITCODE
+    }
+
+    $browser = @(
+        "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+        "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"
+        "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+        "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $browser) { throw 'No se encontró Chrome ni Edge. Usa -Action Tunnel con tu navegador.' }
+    $occupied = Get-NetTCPConnection -State Listen -LocalPort $localPort -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::') }
+    if ($occupied) { throw "El puerto HTTPS local $localPort ya está ocupado. Cierra el túnel anterior antes de abrir otro." }
+
+    $sshExecutable = (Get-Command ssh.exe).Source
+    $processArgs = ($sshOptions + $forward) | ForEach-Object { '"' + $_ + '"' }
+    $tunnel = Start-Process -FilePath $sshExecutable -ArgumentList ($processArgs -join ' ') -WindowStyle Hidden -PassThru
+    try {
+        @'
+const { readFileSync } = require("node:fs");
+const https = require("node:https");
+const { setTimeout } = require("node:timers/promises");
+const host = "tapkin.staging.test";
+const ca = readFileSync(process.argv[2]);
+const port = Number(process.argv[3]);
+
+function probe() {
+  return new Promise((resolve, reject) => {
+    const request = https.get({
+      hostname: "127.0.0.1", port, path: "/api/health/ready", servername: host,
+      headers: { host }, ca, timeout: 3000,
+    }, response => {
+      response.resume();
+      if (response.statusCode === 200) resolve();
+      else reject(new Error("Gateway returned HTTP " + response.statusCode));
+    });
+    request.on("error", reject);
+    request.on("timeout", () => request.destroy(new Error("Gateway timed out")));
+  });
+}
+
+(async () => {
+  for (let attempt = 1; ; attempt++) {
+    try { await probe(); return; }
+    catch (error) {
+      if (attempt >= 15 || error.code !== "ECONNREFUSED") throw error;
+      await setTimeout(250);
+    }
+  }
+})().catch(error => { console.error(error.message); process.exitCode = 1; });
+'@ | node - $caFile $localPort
+        if ($LASTEXITCODE -ne 0) { throw 'No se pudo verificar el gateway por el túnel HTTPS.' }
+
+        $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($caFile)
+        try {
+            $trusted = Test-Path -LiteralPath "Cert:\CurrentUser\Root\$($certificate.Thumbprint)"
+            if (-not $trusted) {
+                Write-Host "Certificado de staging verificado por SSH. Huella: $($certificate.Thumbprint)"
+                $confirmation = Read-Host '¿Agregar esta autoridad al almacén de confianza de tu usuario de Windows? [s/N]'
+                if ($confirmation -notin @('s', 'si', 'sí')) { return }
+                Import-Certificate -FilePath $caFile -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+            }
+        } finally {
+            $certificate.Dispose()
+        }
+
+        $profile = Join-Path $env:LOCALAPPDATA ('NfcNasStaging\' + [IO.Path]::GetFileNameWithoutExtension($browser))
+        $browserOptions = @(
+            "--user-data-dir=`"$profile`""
+            "--host-resolver-rules=`"MAP *.staging.test 127.0.0.1:$localPort`""
+            '--no-proxy-server'
+            'https://tapkin.staging.test'
+            'https://kosykin.staging.test'
+            'https://assistant.staging.test'
+        )
+        Start-Process -FilePath $browser -ArgumentList $browserOptions
+        Write-Host 'Mantén esta terminal abierta mientras usas staging. Pulsa Ctrl+C para cerrar el túnel.'
+        while (-not $tunnel.HasExited) { Start-Sleep -Seconds 1 }
+    } finally {
+        if (-not $tunnel.HasExited) { Stop-Process -Id $tunnel.Id }
+    }
+    exit $tunnel.ExitCode
 }
 
 $repository = Split-Path -Parent $PSScriptRoot

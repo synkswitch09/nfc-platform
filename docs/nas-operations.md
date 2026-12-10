@@ -17,6 +17,8 @@ If the NAS disables OpenSSH forwarding by default, an administrator can run `./s
 
 Run `./scripts/nas-staging.ps1 -Target <user>@<nas> -Action Tunnel` to forward HTTPS to port 443 on the Windows loopback address. The script copies the staging CA's public certificate over verified SSH and prints its path. Keep the terminal open to keep the tunnel alive. Resolve `tapkin.staging.test`, `kosykin.staging.test` and `assistant.staging.test` to `127.0.0.1` on the client and trust the supplied CA in the browser you use for staging. You can verify an endpoint without changing browser trust or DNS using `curl.exe --cacert <certificate-path> --resolve tapkin.staging.test:443:127.0.0.1 https://tapkin.staging.test/api/health/ready`. Azure deploy jobs and production DNS are independent of this flow.
 
+On Windows, use `-Action OpenBrowser` to open the three sites in a dedicated Chrome or Edge profile with local name resolution. On first use, the action asks before adding the staging CA to the current user's Windows trust store. Closing the tunnel leaves that certificate in the store. To remove it later, use the certificate manager for the current user and match its displayed thumbprint.
+
 ## Content transfer
 
 Run `psql -X -W -d 'service=azure-readonly' -f scripts/nas-content-inventory.sql` with a local libpq service configured for a read-only Azure role over verified TLS. The inventory returns counts without selecting customer or workspace details. Record the counts and compare them after importing approved content.
