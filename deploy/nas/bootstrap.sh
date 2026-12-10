@@ -101,7 +101,24 @@ done
 compose up -d --wait tapkin kosykin assistant
 for product in tapkin kosykin assistant; do
   compose exec -T "$product" node -e '
+    const http = require("node:http");
     const host = new URL(process.env.APP_URL).host;
+    function status(path, requestHost) {
+      return new Promise((resolve, reject) => {
+        const request = http.get({
+          hostname: "127.0.0.1",
+          port: 3000,
+          path,
+          headers: { host: requestHost },
+          timeout: 5000,
+        }, response => {
+          response.resume();
+          resolve(response.statusCode);
+        });
+        request.on("error", reject);
+        request.on("timeout", () => request.destroy(new Error("HTTP request timed out")));
+      });
+    }
     (async () => {
       for (const [path, requestHost, expected] of [
         ["/api/health/ready", host, 200],
@@ -109,11 +126,8 @@ for product in tapkin kosykin assistant; do
         ["/api/integrations/orders/process", host, 404],
         [process.env.NAS_STAGING_PRODUCT === "assistant" ? "/api/admin/products" : "/api/assistants/workspaces", host, 404],
       ]) {
-        const response = await fetch("http://127.0.0.1:3000" + path, {
-          headers: { host: requestHost },
-          signal: AbortSignal.timeout(5000),
-        });
-        if (response.status !== expected) throw new Error(path + " returned " + response.status);
+        const actual = await status(path, requestHost);
+        if (actual !== expected) throw new Error(requestHost + path + " returned " + actual + ", expected " + expected);
       }
     })().catch(error => { console.error(error.message); process.exitCode = 1; });
   '
