@@ -9,6 +9,8 @@ Tapkin, Kosykin and the assistant portal run as three services. One dedicated Po
 3. Publish the NAS branch to GitHub to trigger **Build NAS staging images**. The workflow validates the revision, builds the runner and migrator, smoke-tests the stack twice and publishes both images under SHA tags. If GHCR requires authentication, sign in with a package-read credential on the NAS in the privileged Docker context used for deploy. Supply it locally to `docker login --password-stdin`.
 4. Run `./scripts/nas-staging.ps1 -Target <user>@<nas> -Action Deploy -Interactive` from the published revision. It transfers the committed NAS files over SSH, checks both image revisions, creates private secrets on the NAS and applies migrations one database at a time. It then checks readiness and blocked routes. Enter the sudo password in the local terminal when prompted. Omit `-Interactive` only if unattended sudo already works.
 
+Pass `-Revision <full-commit-sha>` to deploy an earlier tested revision whose images are available in GHCR. The archive and both images always come from the selected revision.
+
 The initial stack uses local sandbox mail capture and disables payments and external workers. The apps bind to NAS loopback ports 13001, 13002 and 13003. PostgreSQL has no published port. The reserved hostnames `tapkin.staging.test`, `kosykin.staging.test` and `assistant.staging.test` need private HTTPS ingress for browser login and secure cookies. Preserve the expected Host header and protect access to the ingress. Azure deploy jobs and production DNS are independent of this flow.
 
 ## Content transfer

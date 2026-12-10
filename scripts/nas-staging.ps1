@@ -9,13 +9,15 @@ param(
     [int] $Port = 22,
     [ValidatePattern('^[A-Za-z0-9.-]+$')]
     [string] $HostKeyAlias,
+    [ValidatePattern('^[a-f0-9]{40}$')]
+    [string] $Revision,
     [switch] $Interactive
 )
 
 $ErrorActionPreference = 'Stop'
-$sshOptions = @('-p', "$Port", '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8')
+$connectionOptions = @('-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8')
 if ($HostKeyAlias) {
-    $sshOptions += @('-o', "HostKeyAlias=$HostKeyAlias")
+    $connectionOptions += @('-o', "HostKeyAlias=$HostKeyAlias")
 }
 
 $sshDirectory = Join-Path $env:USERPROFILE '.ssh'
@@ -50,7 +52,7 @@ if ! grep -Fq 'ssh-ed25519 __KEY_DATA__' "$keys"; then
   printf '\n%s\n' 'ssh-ed25519 __KEY_DATA__ nas-staging' >> "$keys"
 fi
 '@
-    & ssh @sshOptions -o PubkeyAuthentication=no $Target $authorize.Replace('__KEY_DATA__', $keyData).Replace("`r", '')
+    & ssh -p $Port @connectionOptions -o PubkeyAuthentication=no $Target $authorize.Replace('__KEY_DATA__', $keyData).Replace("`r", '')
     if ($LASTEXITCODE -ne 0) { throw 'SSH public key enrollment failed.' }
 
     if ((Get-Service ssh-agent -ErrorAction SilentlyContinue).Status -eq 'Running') {
@@ -62,8 +64,9 @@ fi
 }
 
 if (Test-Path -LiteralPath $identity) {
-    $sshOptions += @('-i', $identity, '-o', 'IdentitiesOnly=yes')
+    $connectionOptions += @('-i', $identity, '-o', 'IdentitiesOnly=yes')
 }
+$sshOptions = @('-p', "$Port") + $connectionOptions
 
 if ($Action -eq 'Check') {
     $sudo = 'sudo -n'
@@ -91,23 +94,30 @@ __SUDO__ docker ps -a --format={{.Names}}
 }
 
 $repository = Split-Path -Parent $PSScriptRoot
-$revision = & git -C $repository rev-parse HEAD
-if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[a-f0-9]{40}$') {
+$revisionRef = if ($Revision) { $Revision } else { 'HEAD' }
+$deployRevision = & git -C $repository rev-parse --verify "${revisionRef}^{commit}"
+if ($LASTEXITCODE -ne 0 -or $deployRevision -cnotmatch '^[a-f0-9]{40}$') {
     throw 'Run Deploy from the committed NAS staging revision.'
 }
 $archive = New-TemporaryFile
 $scratch = $null
 $batchOptions = $sshOptions + @('-o', 'BatchMode=yes')
 try {
-    & git -C $repository archive --format=tar "--output=$($archive.FullName)" $revision deploy/nas
+    & git -C $repository archive --format=tar "--output=$($archive.FullName)" $deployRevision deploy/nas
     if ($LASTEXITCODE -ne 0) { throw 'Unable to package deployment files from Git.' }
     $scratch = & ssh @batchOptions -T $Target 'umask 077; mktemp -d /tmp/nas-staging.XXXXXXXX'
     if ($LASTEXITCODE -ne 0 -or $scratch -isnot [string] -or $scratch -cnotmatch '^/tmp/nas-staging\.[A-Za-z0-9]{8}$') {
         throw 'Unable to create the private upload directory on the NAS.'
     }
+    # Windows PowerShell sends CRLF to native commands. Some NAS base64 decoders reject CR.
+    $OutputEncoding = [Text.Encoding]::ASCII
     $payload = [Convert]::ToBase64String([IO.File]::ReadAllBytes($archive.FullName))
-    $payload | & ssh @batchOptions -T $Target "base64 -d > $scratch/bundle.tar"
+    $payload | & ssh @batchOptions -T $Target "tr -d '\015' | base64 -d > $scratch/bundle.tar"
     if ($LASTEXITCODE -ne 0) { throw 'Unable to upload the deployment archive.' }
+    $remoteHash = & ssh @batchOptions -T $Target "sha256sum $scratch/bundle.tar"
+    if ($LASTEXITCODE -ne 0 -or ($remoteHash -split '\s+')[0] -ne (Get-FileHash -LiteralPath $archive.FullName).Hash) {
+        throw 'The deployment archive checksum on the NAS does not match the local copy.'
+    }
 
     $sudo = 'sudo -n'
     $tty = '-T'
@@ -115,7 +125,7 @@ try {
         $sudo = 'sudo'
         $tty = '-t'
     }
-    & ssh @batchOptions $tty $Target "tar -xf $scratch/bundle.tar -C $scratch && $sudo sh $scratch/deploy/nas/bootstrap.sh $scratch/deploy/nas $revision"
+    & ssh @batchOptions $tty $Target "tar -xf $scratch/bundle.tar -C $scratch && $sudo sh $scratch/deploy/nas/bootstrap.sh $scratch/deploy/nas $deployRevision"
     if ($LASTEXITCODE -ne 0) { throw "NAS staging deployment failed (SSH exit $LASTEXITCODE)." }
 } finally {
     if ($scratch -is [string] -and $scratch -cmatch '^/tmp/nas-staging\.[A-Za-z0-9]{8}$') {
