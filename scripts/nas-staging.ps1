@@ -94,14 +94,35 @@ __SUDO__ docker ps -a --format={{.Names}}
 }
 
 $repository = Split-Path -Parent $PSScriptRoot
-$revisionRef = if ($Revision) { $Revision } else { 'HEAD' }
-$deployRevision = & git -C $repository rev-parse --verify "${revisionRef}^{commit}"
-if ($LASTEXITCODE -ne 0 -or $deployRevision -cnotmatch '^[a-f0-9]{40}$') {
-    throw 'Run Deploy from the committed NAS staging revision.'
+$batchOptions = $sshOptions + @('-o', 'BatchMode=yes')
+if ($Revision) {
+    $candidates = @(& git -C $repository rev-parse --verify "${Revision}^{commit}")
+} else {
+    $candidates = @(& git -C $repository rev-list --first-parent HEAD --not origin/main)
 }
+if ($LASTEXITCODE -ne 0 -or $candidates.Count -eq 0 -or ($candidates -cnotmatch '^[a-f0-9]{40}$')) {
+    throw 'Run Deploy from the NAS staging worktree or specify a local NAS commit with -Revision.'
+}
+
+$findPublished = @'
+for revision in __CANDIDATES__; do
+  image=ghcr.io/synkswitch09/nfc-platform:nas-$revision
+  if docker manifest inspect $image >/dev/null 2>&1 &&
+     docker manifest inspect $image-migrator >/dev/null 2>&1; then
+    echo $revision
+    exit 0
+  fi
+done
+exit 1
+'@
+$deployRevision = & ssh @batchOptions -T $Target $findPublished.Replace('__CANDIDATES__', ($candidates -join ' ')).Replace("`r", '')
+if ($LASTEXITCODE -ne 0 -or $deployRevision -isnot [string] -or $deployRevision -cnotmatch '^[a-f0-9]{40}$' -or $deployRevision -notin $candidates) {
+    throw 'No matching runner and migrator are readable by the NAS. Check the NAS image workflow and GHCR access.'
+}
+Write-Host "Deploying published NAS revision $deployRevision"
+
 $archive = New-TemporaryFile
 $scratch = $null
-$batchOptions = $sshOptions + @('-o', 'BatchMode=yes')
 try {
     & git -c core.autocrlf=false -C $repository archive --format=tar "--output=$($archive.FullName)" $deployRevision deploy/nas
     if ($LASTEXITCODE -ne 0) { throw 'Unable to package deployment files from Git.' }
