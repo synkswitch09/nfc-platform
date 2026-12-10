@@ -103,7 +103,7 @@ $archive = New-TemporaryFile
 $scratch = $null
 $batchOptions = $sshOptions + @('-o', 'BatchMode=yes')
 try {
-    & git -C $repository archive --format=tar "--output=$($archive.FullName)" $deployRevision deploy/nas
+    & git -c core.autocrlf=false -C $repository archive --format=tar "--output=$($archive.FullName)" $deployRevision deploy/nas
     if ($LASTEXITCODE -ne 0) { throw 'Unable to package deployment files from Git.' }
     $scratch = & ssh @batchOptions -T $Target 'umask 077; mktemp -d /tmp/nas-staging.XXXXXXXX'
     if ($LASTEXITCODE -ne 0 -or $scratch -isnot [string] -or $scratch -cnotmatch '^/tmp/nas-staging\.[A-Za-z0-9]{8}$') {
@@ -125,7 +125,11 @@ try {
         $sudo = 'sudo'
         $tty = '-t'
     }
-    & ssh @batchOptions $tty $Target "tar -xf $scratch/bundle.tar -C $scratch && $sudo sh $scratch/deploy/nas/bootstrap.sh $scratch/deploy/nas $deployRevision"
+    $bootstrap = "$scratch/deploy/nas/bootstrap.sh"
+    $prepare = "tar -xf $scratch/bundle.tar -C $scratch && (tr -d '\015' < $bootstrap | cmp -s $bootstrap -) && sh -n $bootstrap"
+    & ssh @batchOptions -T $Target $prepare
+    if ($LASTEXITCODE -ne 0) { throw 'The extracted NAS bootstrap must be a POSIX shell script with LF line endings.' }
+    & ssh @batchOptions $tty $Target "$sudo sh $bootstrap $scratch/deploy/nas $deployRevision"
     if ($LASTEXITCODE -ne 0) { throw "NAS staging deployment failed (SSH exit $LASTEXITCODE)." }
 } finally {
     if ($scratch -is [string] -and $scratch -cmatch '^/tmp/nas-staging\.[A-Za-z0-9]{8}$') {
