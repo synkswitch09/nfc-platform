@@ -19,7 +19,7 @@ mkdir .deploy-lock || { echo 'Another deployment holds .deploy-lock.' >&2; exit 
 trap 'rmdir .deploy-lock' EXIT
 trap 'exit 1' HUP INT TERM
 
-for path in postgres postgres/data postgres/tls tapkin kosykin assistant backups; do
+for path in postgres postgres/data postgres/tls tapkin kosykin assistant backups gateway gateway/data gateway/config; do
   [ ! -L "$path" ] || exit 1
   [ -d "$path" ] || install -d -m 0700 "$path"
 done
@@ -67,7 +67,7 @@ chmod 0711 postgres/tls
 chmod 0600 postgres/tls/server.key
 chmod 0644 postgres/tls/server.crt postgres/tls/ca.crt
 
-for file in compose.yml pg_hba.conf postgres-roles.sql sample-stores.sql; do
+for file in compose.yml pg_hba.conf postgres-roles.sql sample-stores.sql Caddyfile; do
   install -m 0644 "$source_dir/$file" "$file"
 done
 export NAS_RUNNER_IMAGE="$repository:nas-$revision"
@@ -75,7 +75,7 @@ export NAS_MIGRATOR_IMAGE="$repository:nas-$revision-migrator"
 compose() { docker compose --env-file secrets.env -f compose.yml "$@"; }
 
 if [ "${3:-}" = "--local-images" ]; then
-  compose pull db
+  compose pull db gateway
 else
   compose --profile migration pull
 fi
@@ -131,5 +131,17 @@ for product in tapkin kosykin assistant; do
       }
     })().catch(error => { console.error(error.message); process.exitCode = 1; });
   '
+done
+compose up -d --wait --force-recreate gateway
+ca_file=gateway/data/caddy/pki/authorities/local/root.crt
+curl --fail --silent --show-error --max-time 5 http://127.0.0.1:14080/root.crt | cmp -s "$ca_file" -
+[ "$(curl --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:14080/root.key)" = 404 ]
+for product in tapkin kosykin assistant; do
+  curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 \
+    --cacert "$ca_file" \
+    --connect-to "$product.staging.test:443:127.0.0.1:14443" "https://$product.staging.test/api/health/ready"
+  printf '\n'
+  curl --fail --silent --show-error --max-time 15 --output /dev/null --cacert "$ca_file" \
+    --connect-to "$product.staging.test:443:127.0.0.1:14443" "https://$product.staging.test/"
 done
 compose ps

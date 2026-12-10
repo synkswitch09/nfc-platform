@@ -11,7 +11,9 @@ Tapkin, Kosykin and the assistant portal run as three services. One dedicated Po
 
 Deploy selects the newest commit on the NAS branch for which the NAS can read both images. Pass `-Revision <full-commit-sha>` to select a specific commit. The archive and both images come from the selected revision.
 
-The initial stack uses local sandbox mail capture and disables payments and external workers. The apps bind to NAS loopback ports 13001, 13002 and 13003. PostgreSQL has no published port. The reserved hostnames `tapkin.staging.test`, `kosykin.staging.test` and `assistant.staging.test` need private HTTPS ingress for browser login and secure cookies. Preserve the expected Host header and protect access to the ingress. Azure deploy jobs and production DNS are independent of this flow.
+The initial stack uses local sandbox mail capture and disables payments and external workers. Apps and PostgreSQL have no published ports. The HTTPS gateway binds to NAS loopback on port 14443.
+
+Run `./scripts/nas-staging.ps1 -Target <user>@<nas> -Action Tunnel` to forward HTTPS to port 443 on the Windows loopback address. The script copies the staging CA's public certificate over verified SSH and prints its path. Keep the terminal open to keep the tunnel alive. Resolve `tapkin.staging.test`, `kosykin.staging.test` and `assistant.staging.test` to `127.0.0.1` on the client and trust the supplied CA in the browser you use for staging. You can verify an endpoint without changing browser trust or DNS using `curl.exe --cacert <certificate-path> --resolve tapkin.staging.test:443:127.0.0.1 https://tapkin.staging.test/api/health/ready`. Azure deploy jobs and production DNS are independent of this flow.
 
 ## Content transfer
 

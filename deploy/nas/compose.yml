@@ -53,7 +53,6 @@ services:
 
   tapkin:
     <<: *runner
-    ports: ["127.0.0.1:13001:3000"]
     environment:
       <<: *env
       NAS_STAGING_PRODUCT: tapkin
@@ -70,7 +69,6 @@ services:
 
   kosykin:
     <<: *runner
-    ports: ["127.0.0.1:13002:3000"]
     environment:
       <<: *env
       NAS_STAGING_PRODUCT: kosykin
@@ -87,7 +85,6 @@ services:
 
   assistant:
     <<: *runner
-    ports: ["127.0.0.1:13003:3000"]
     environment:
       <<: *env
       NAS_STAGING_PRODUCT: assistant
@@ -102,6 +99,29 @@ services:
       - ./assistant/media:/app/data/uploads
       - ./assistant/mail:/app/data/mail
     networks: [assistant]
+
+  gateway:
+    image: mirror.gcr.io/library/caddy:2.11.9-alpine
+    restart: unless-stopped
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    ports: ["127.0.0.1:14443:443", "127.0.0.1:14080:8080"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./gateway/data:/data
+      - ./gateway/config:/config
+    networks:
+      ingress: { gw_priority: 1 }
+      tapkin: {}
+      kosykin: {}
+      assistant: {}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/root.crt"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
 
   migrate-tapkin:
     <<: *migrator
@@ -120,6 +140,7 @@ services:
     networks: [assistant]
 
 networks:
+  ingress: {}
   tapkin: { internal: true }
   kosykin: { internal: true }
   assistant: { internal: true }

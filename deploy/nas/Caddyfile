@@ -1,0 +1,29 @@
+{
+	admin off
+	skip_install_trust
+	auto_https disable_redirects
+}
+
+tapkin.staging.test {
+	tls internal
+	reverse_proxy tapkin:3000
+}
+
+kosykin.staging.test {
+	tls internal
+	reverse_proxy kosykin:3000
+}
+
+assistant.staging.test {
+	tls internal
+	reverse_proxy assistant:3000
+}
+
+http://:8080 {
+	@root_ca path /root.crt
+	handle @root_ca {
+		root * /data/caddy/pki/authorities/local
+		file_server
+	}
+	respond 404
+}

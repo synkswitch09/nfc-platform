@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)]
     [ValidatePattern('^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$')]
     [string] $Target,
-    [ValidateSet('Check', 'AuthorizeKey', 'Deploy')]
+    [ValidateSet('Check', 'AuthorizeKey', 'Deploy', 'Tunnel')]
     [string] $Action = 'Check',
     [ValidateRange(1, 65535)]
     [int] $Port = 22,
@@ -93,6 +93,20 @@ __SUDO__ docker ps -a --format={{.Names}}
     exit $LASTEXITCODE
 }
 
+if ($Action -eq 'Tunnel') {
+    $pemLines = & ssh @sshOptions -o BatchMode=yes -T $Target 'curl -fsS --max-time 5 http://127.0.0.1:14080/root.crt'
+    $pem = $pemLines -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $pem -cnotmatch '\A-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE-----\z') {
+        throw 'The NAS did not return its staging CA certificate. Check the HTTPS gateway deployment.'
+    }
+    $caFile = Join-Path ([IO.Path]::GetTempPath()) 'nfc-nas-staging-root.crt'
+    [IO.File]::WriteAllText($caFile, "$pem`n", [Text.Encoding]::ASCII)
+    Write-Host "Staging CA certificate: $caFile"
+    Write-Host 'Keeping the private HTTPS tunnel open on 127.0.0.1:443. Press Ctrl+C to close it.'
+    & ssh @sshOptions -o BatchMode=yes -o ExitOnForwardFailure=yes -N -T -L '127.0.0.1:443:127.0.0.1:14443' $Target
+    exit $LASTEXITCODE
+}
+
 $repository = Split-Path -Parent $PSScriptRoot
 $batchOptions = $sshOptions + @('-o', 'BatchMode=yes')
 if ($Revision) {
@@ -155,7 +169,7 @@ try {
 } finally {
     if ($scratch -is [string] -and $scratch -cmatch '^/tmp/nas-staging\.[A-Za-z0-9]{8}$') {
         $bundle = "$scratch/deploy/nas"
-        & ssh @batchOptions -T $Target "rm -f $scratch/bundle.tar $bundle/bootstrap.sh $bundle/compose.yml $bundle/pg_hba.conf $bundle/postgres-roles.sql $bundle/sample-stores.sql; rmdir $bundle $scratch/deploy $scratch 2>/dev/null || true"
+        & ssh @batchOptions -T $Target "rm -f $scratch/bundle.tar $bundle/bootstrap.sh $bundle/compose.yml $bundle/pg_hba.conf $bundle/postgres-roles.sql $bundle/sample-stores.sql $bundle/Caddyfile; rmdir $bundle $scratch/deploy $scratch 2>/dev/null || true"
     }
     Remove-Item -LiteralPath $archive.FullName -ErrorAction SilentlyContinue
 }
